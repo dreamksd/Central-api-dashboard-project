@@ -17,6 +17,7 @@ erDiagram
         bool is_active
         int failed_login_count
         timestamptz locked_until
+        int token_version
         timestamptz last_login_at
         timestamptz created_at
         timestamptz updated_at
@@ -28,6 +29,7 @@ erDiagram
         text name
         text address
         text timezone
+        text health
         bool is_present
         jsonb raw
         timestamptz updated_at
@@ -43,10 +45,13 @@ erDiagram
         text firmware
         text ip_address
         bigint site_id FK
+        text building
+        text floor
         text status "up|down|unknown"
         text switch_role "core|aggregation|access|null"
         text gateway_role "ubt|wireless|unknown|null"
         text role_source "auto|manual"
+        int client_count
         bigint uptime_s
         timestamptz last_seen_at
         timestamptz status_changed_at
@@ -67,14 +72,17 @@ erDiagram
         bigint id PK
         bigint device_id FK
         text port_name
+        int port_index
         text admin_status "up|down"
         text oper_status "up|down"
         int speed_mbps
         bool is_uplink
         text description
         text vlan_mode
+        text neighbour
         bigint in_bps
         bigint out_bps
+        timestamptz traffic_updated_at
         timestamptz updated_at
     }
 
@@ -114,9 +122,10 @@ erDiagram
     app_usage_samples {
         timestamptz ts PK
         bigint site_id PK
-        text connection_type PK
+        text connection_type PK "wired|wireless|all"
         text app_name PK
         text category
+        text health "good|fair|poor"
         bigint tx_bytes
         bigint rx_bytes
     }
@@ -129,7 +138,7 @@ erDiagram
         text category
         text alert_type
         text summary
-        text device_serial
+        text device_type
         bigint device_id FK
         bigint site_id FK
         timestamptz raised_at
@@ -148,6 +157,8 @@ erDiagram
         int api_calls
         int rate_limited_count
         int retry_count
+        int quota_limit
+        int quota_remaining
         text error_message
     }
 
@@ -173,8 +184,9 @@ erDiagram
 | password_hash | text | argon2id 해시 문자열 |
 | role | text | CHECK in ('admin','viewer'), 기본값 'viewer' |
 | is_active | boolean | 기본값 true |
-| failed_login_count | int | 기본값 0 |
+| failed_login_count | int | 기본값 0. `LOGIN_MAX_FAILURES`에 도달하면 잠그고 0으로 되돌린다 |
 | locked_until | timestamptz | NULL 허용 |
+| token_version | int | 로그아웃/비밀번호 변경 시 +1 → 기존 refresh 토큰 무효화 |
 | last_login_at, created_at, updated_at | timestamptz | |
 
 ### 2.2 `sites`
@@ -189,9 +201,12 @@ erDiagram
 - 인덱스:
   - `ix_devices_site_type_status (site_id, device_type, status)` — 사이트별 Up/Down 요약
   - `ix_devices_down (status_changed_at DESC) WHERE status <> 'up' AND is_present` — 장애 장비 하이라이트(부분 인덱스)
-  - `ix_devices_name_trgm` GIN(`name gin_trgm_ops`) — 장비 검색 (`pg_trgm` 확장)
+- 장비 검색(`q`)은 `ILIKE`로 한다. 약 850행이라 인덱스 없이도 1ms 미만이며, contrib 확장(`pg_trgm`)에 의존하지 않는다.
+- `building`/`floor`는 명명 규칙에서 추출한다(`docs/ARCHITECTURE.md` §5). `client_count`는 AP 목록의 `clientCount`다.
 
 ### 2.4 `switch_ports` — 포트 현재 상태
+- **물리 포트(`1/1/1` 형식)만** 저장한다. LAG, VLAN, loopback 인터페이스는 제외한다.
+- `in_bps`/`out_bps`/`traffic_updated_at`은 `poll_key_ports`가 업링크 최신 트래픽으로 갱신한다("Top 트래픽" 위젯용).
 - UNIQUE `(device_id, port_name)`이고 upsert 키다.
 - `is_uplink`: Central 메타데이터(업링크 플래그)를 우선 쓰고, 없으면 포트 description 정규식(`UPLINK_PORT_DESC_REGEX`)이나 고속 포트(≥10G)로 추정한다.
 - 인덱스: `(device_id)`, `(device_id) WHERE is_uplink`
@@ -202,9 +217,9 @@ erDiagram
 |---|---|---|---|
 | `device_status_samples` | (site_id, device_class, ts) | 2분 | 4×7×720 ≈ 20k |
 | `client_count_samples` | (site_id, connection_type, ts) | 5분 | 4×2×288 ≈ 2.3k |
-| `port_traffic_samples` | (device_id, port_name, ts) | 5분 (Core/Agg 업링크 + 주요 포트) | ~20대×8포트×288 ≈ 46k |
+| `port_traffic_samples` | (device_id, port_name, ts) | 5분 (Core/AGG 업링크, Central 샘플 시각 그대로) | 30대×2~4포트×288 ≈ 17~35k |
 | `port_usage_samples` | (device_id, ts) | 60분 | 180×24 ≈ 4.3k |
-| `app_usage_samples` | (site_id, connection_type, app_name, ts) | 15분 | 4×2×Top50×96 ≈ 38k |
+| `app_usage_samples` | (site_id, connection_type, app_name, ts) | 15분 | 4×2×Top50×96 ≈ 38k (`health`는 Central `experience` 중 비중이 가장 큰 등급) |
 
 - **PK 컬럼 순서는 "필터 → ts" 순서**다. `WHERE site_id=? AND connection_type=? AND ts BETWEEN ...` 조회가 PK 인덱스만으로 처리된다.
 - 모든 샘플 테이블에 **`BRIN (ts)` 인덱스**를 둔다. 기간 전체 집계와 보존기간 삭제(`DELETE WHERE ts < now() - interval`)가 빨라진다. append-only라 BRIN 효율이 높다.
@@ -225,8 +240,10 @@ ORDER BY 1;
 ```
 
 ### 2.6 `alerts`
-- upsert 키는 `central_alert_id`다. 증분 수집: 마지막 성공 수집 시각에서 5분을 겹쳐(overlap) 조회해 누락을 막는다.
-- 활성 알람은 1회/10분 전체 동기화로 cleared 상태를 보정한다.
+- upsert 키는 `central_alert_id`다.
+- 매 수집마다 Central의 **Active 알람 전체**를 가져와 upsert한다. DB에는 active인데 Central 목록에 없는 알람은 `cleared`(cleared_at=수집 시각)로 바꾼다. 첫 수집 때만 최근 Cleared 알람 최대 500건을 가져와 이력을 채운다.
+- 장비 연결: Central 알람에는 장비 시리얼이 없다. 그래서 `summary` 문장에서 장비명을 찾아 `device_id`를 채우고, 사이트는 장비의 사이트로 정한다.
+- 한계: 한 수집 주기(기본 60초) 안에 발생했다가 해소된 알람은 놓칠 수 있다.
 - severity는 Central 값을 정규화한다: `CRITICAL→critical`, `MAJOR→major`, `MINOR→minor`, `WARNING→warning`, `INFO→info`.
 - 인덱스:
   - `ix_alerts_feed (raised_at DESC)` — 최신 피드
@@ -241,7 +258,7 @@ ORDER BY 1;
 
 | 리비전 | 내용 |
 |---|---|
-| `0001_initial` | `pg_trgm` 확장, 위의 모든 테이블, 제약, 인덱스 |
+| `0001_initial` | 위의 모든 테이블, 제약, 인덱스 (확장 의존 없음) |
 | 이후 | 컬럼 추가 시 `server_default`로 무중단 적용 |
 
 - naming convention(`ix_%(table_name)s_%(column_0_name)s`, `uq_...`, `fk_...`, `ck_...`)을 `Base.metadata`에 지정해 autogenerate 결과를 안정적으로 만든다.

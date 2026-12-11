@@ -1,0 +1,60 @@
+[project]
+name = "central-dashboard-backend"
+version = "0.2.0"
+description = "Read-only HPE New Central NOC dashboard backend (API + poller)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy[asyncio]>=2.1",
+    "asyncpg>=0.29",
+    "alembic>=1.13",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "httpx>=0.27",
+    "apscheduler>=3.10,<4",
+    "argon2-cffi>=23.1",
+    "pyjwt>=2.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+]
+# Embedded PostgreSQL for running integration tests without Docker (local dev only)
+localdb = ["pgserver>=0.1.4"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+ignore = [
+    "S101",   # assert in tests
+    "S311",   # random is fine for jitter / mock data
+    "S105", "S106",  # false positives on token_type / token URL names
+    "B008",   # FastAPI Depends() in defaults
+    "RUF001", "RUF002", "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S107"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = ["integration: requires PostgreSQL (TEST_DATABASE_URL or pgserver)"]
+filterwarnings = ["ignore::DeprecationWarning:pgserver.*"]

@@ -98,7 +98,8 @@
 
 ### `GET /sites` 👤
 ```json
-{ "data": [ { "id": 1, "name": "SITE-A", "device_counts": { "switch": 45, "ap": 160, "gateway": 1 } } ] }
+{ "data": [ { "id": 1, "name": "Headquarters", "address": "Seoul, South Korea", "health": "good",
+              "device_counts": { "switch": 61, "ap": 230, "gateway": 4 } } ] }
 ```
 
 ## 4. 메인 대시보드 `/dashboard`
@@ -129,12 +130,14 @@
 
 ## 5. 장비 `/devices`
 
-### `GET /devices/status-summary` 👤 — 사이트별 Up/Down 매트릭스
+### `GET /devices/status-summary?group_by=site|building` 👤 — 사이트별(또는 건물별) Up/Down 매트릭스
+- `group_by=building`이면 명명 규칙에서 추출한 건물 코드(`group`)별로 나눈다. 건물 코드가 없는 장비(코어, 게이트웨이)는 `group=null` 행으로 묶인다.
 ```json
 {
   "data": [
     {
-      "site": { "id": 1, "name": "SITE-A" },
+      "site": { "id": 1, "name": "Headquarters" },
+      "group": null,                // group_by=building이면 "HQA" 같은 건물 코드
       "by_class": { "switch-core": { "up": 1, "down": 0, "unknown": 0 }, "...": {} },
       "down_count": 3,
       "health": "degraded"          // ok | degraded | critical (Core/Agg/GW가 down이면 critical)
@@ -154,10 +157,10 @@
 ```json
 {
   "data": [
-    { "serial": "MOCKSW0001", "name": "A-CORE-01", "device_type": "switch", "device_class": "switch-core",
-      "model": "CX 8360", "ip_address": "10.0.0.1", "site": { "id": 1, "name": "SITE-A" },
-      "status": "up", "status_changed_at": "...", "last_seen_at": "...", "uptime_s": 8640000,
-      "firmware": "10.13.1000", "role_source": "auto" }
+    { "serial": "MKSW000001", "name": "HQ-CORE-1", "device_type": "switch", "device_class": "switch-core",
+      "model": "CX 8360-48Y8C", "ip_address": "10.0.0.1", "site": { "id": 1, "name": "Headquarters" },
+      "building": "HQ", "floor": null, "status": "up", "status_changed_at": "...", "last_seen_at": "...",
+      "uptime_s": 8640000, "client_count": null, "firmware": "10.14.1000", "role_source": "auto" }
   ],
   "meta": { "total": 834, "page": 1, "page_size": 50 }
 }
@@ -201,17 +204,17 @@
 | `site_id`, `switch_role` | 필터 |
 | `sort` | `-utilization`(기본) \| `name` |
 ```json
-{ "data": [ { "serial": "...", "name": "A-B2F-ACC-03", "switch_role": "access", "site_id": 1,
-              "total_ports": 48, "active_ports": 41, "utilization_pct": 85.4 } ],
+{ "data": [ { "serial": "...", "name": "HQA-ACC-03", "switch_role": "access", "site_id": 1, "building": "HQA",
+              "status": "up", "total_ports": 52, "active_ports": 41, "utilization_pct": 78.8 } ],
   "meta": { "total": 180, "summary": { "total_ports": 8640, "active_ports": 5122, "utilization_pct": 59.3 } } }
 ```
 
 ### `GET /switches/traffic/top?metric=total&limit=10&window=15m` 👤 — 트래픽 상위 포트
 - `metric`: `in` | `out` | `total`. 기본 대상은 업링크 포트이며 `uplink_only=false`로 바꿀 수 있다.
 ```json
-{ "data": [ { "serial": "...", "switch_name": "A-CORE-01", "port_name": "1/1/49",
-              "description": "UPLINK-TO-AGG-01", "in_bps": 4210000000, "out_bps": 3820000000,
-              "speed_mbps": 10000, "utilization_pct": 42.1 } ] }
+{ "data": [ { "serial": "...", "switch_name": "HQ-CORE-1", "switch_role": "core", "port_name": "1/1/47",
+              "description": "UPLINK-TO-FW", "in_bps": 42100000000, "out_bps": 38200000000,
+              "speed_mbps": 100000, "utilization_pct": 42.1, "updated_at": "..." } ] }
 ```
 
 ### `GET /switches/{serial}/ports` 👤 — 포트 목록(현재 상태)
@@ -224,11 +227,13 @@
 ## 8. 애플리케이션 `/applications`
 
 ### `GET /applications/top?connection_type=wireless&site_id=&window=1h&limit=10` 👤
-- `window`: `15m` | `1h` | `24h` | `7d`
+- `connection_type`: `wired` | `wireless` | `all`, `window`: `15m` | `1h` | `24h` | `7d`
 - 상위 `limit`개를 제외한 나머지는 `"Others"` 1개 항목으로 합산한다(도넛 차트용).
+- `health`: Central이 주는 애플리케이션 체감 품질(`good` | `fair` | `poor`)이다. 최신 샘플 기준이다.
+- `source_connection_type`: 실제 데이터 출처다. Central이 유선/무선 구분 필터를 거부한 경우 `all`(사이트 합계)이 되며, 프론트는 "유선/무선 구분 불가" 안내를 띄운다.
 ```json
-{ "data": { "connection_type": "wireless", "window": "1h",
-            "items": [ { "app_name": "Microsoft Teams", "category": "Collaboration",
+{ "data": { "connection_type": "wireless", "source_connection_type": "wireless", "window": "1h",
+            "items": [ { "app_name": "Microsoft Teams", "category": "Collaboration", "health": "good",
                          "tx_bytes": 1.2e10, "rx_bytes": 3.4e10, "total_bytes": 4.6e10, "share_pct": 21.3 } ],
             "total_bytes": 2.16e11 } }
 ```
@@ -248,9 +253,9 @@
 | `cursor`, `limit` | 키셋 페이지네이션 (`raised_at`, `id` 기준), 기본 limit 50 |
 ```json
 { "data": [ { "id": 991, "severity": "critical", "status": "active", "category": "Device",
-              "alert_type": "DEVICE_DOWN", "summary": "Switch A-B2F-ACC-03 is down",
-              "device": { "serial": "...", "name": "A-B2F-ACC-03", "device_class": "switch-access" },
-              "site": { "id": 1, "name": "SITE-A" },
+              "alert_type": "Device Down", "summary": "Switch HQA-ACC-03 is down (no heartbeat)",
+              "device": { "serial": "...", "name": "HQA-ACC-03", "device_class": "switch-access" },
+              "site": { "id": 1, "name": "Headquarters" },
               "raised_at": "...", "cleared_at": null } ],
   "meta": { "next_cursor": "MjAyNi0xMi0xMVQwNDo1ODowMFp8OTkx" } }
 ```
@@ -274,11 +279,16 @@
 ```json
 { "data": {
     "mode": "mock",                       // mock | live
-    "jobs": [ { "job_name": "poll_devices", "last_status": "success", "last_started_at": "...",
-                "last_finished_at": "...", "last_duration_ms": 2140, "api_calls": 10,
-                "rate_limited_count": 0, "next_run_at": "...", "stale": false } ],
-    "api_usage_today": { "calls": 8120, "budget": 0, "rate_limited": 3 } } }
+    "jobs": [ { "job_name": "poll_devices", "interval_s": 120, "last_status": "success",
+                "last_started_at": "...", "last_finished_at": "...", "last_success_at": "...",
+                "last_duration_ms": 980, "api_calls": 3, "rate_limited_count": 0,
+                "last_error": null, "next_run_at": "...", "stale": false } ],
+    "api_usage": { "calls_last_hour": 850, "rate_limited_last_hour": 2,
+                   "quota_limit": 5000, "quota_remaining": 4150 } } }
 ```
+- `last_status`: `running | success | partial | failed | skipped`. `skipped`는 시간당 quota가 부족해 우선순위가 낮은 잡을 건너뛴 경우다.
+- `stale`: 마지막 성공이 주기의 3배보다 오래되었으면 true다. 프론트는 데이터 신선도 경고를 띄운다.
+- `quota_*`: Central 응답 헤더 `X-RateLimit-*`의 최신 값이다.
 
 ---
 

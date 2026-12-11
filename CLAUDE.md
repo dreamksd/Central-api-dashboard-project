@@ -30,8 +30,8 @@ HPE New Central(HPE GreenLake 플랫폼) REST API에서 데이터를 **읽기 �
 3. 이 규칙은 리뷰가 아니라 **코드로 강제**한다:
    - `backend/app/central/readonly.py`의 `ReadOnlyTransport`가 모든 요청을 가로채, 허용되지 않은 메서드/URL이면 요청을 내보내기 전에 `ReadOnlyViolationError`를 발생시킨다.
    - `CentralClient`의 공개 메서드는 `get()`과 `paginate()`뿐이다. `post/put/patch/delete` 메서드는 **만들지 않는다**.
-   - `scripts/check_readonly.py`가 CI에서 `backend/app/central`, `backend/app/collectors`를 스캔해 쓰기 계열 호출을 찾으면 빌드를 실패시킨다.
-   - `tests/test_readonly.py`가 차단 동작을 검증한다. 이 테스트를 지우거나 skip하지 않는다.
+   - `scripts/check_readonly.py`가 CI에서 `backend/app/{central,collectors,scheduler,mock}`를 AST로 스캔해 쓰기 계열 호출을 찾으면 빌드를 실패시킨다. `api/`, `services/`가 `app.central`을 import해도 실패시킨다.
+   - `backend/tests/unit/test_readonly.py`가 차단 동작을 검증한다. 이 테스트를 지우거나 skip하지 않는다.
 4. 장비 리부트, 포트 shut/no shut, 설정 push, 펌웨어 업그레이드, 알람 acknowledge 같은 **Central 쪽 상태를 바꾸는 기능이나 엔드포인트는 어떤 형태로도 구현하지 않는다.** 요청을 받더라도 이 규칙을 근거로 거절한다.
 5. 대시보드 자체 DB에 쓰는 기능(로컬 사용자 관리, 장비 역할 수동 지정 등)은 허용한다. 이 기능은 Central을 호출하지 않는다.
 
@@ -82,14 +82,15 @@ docs/          설계 문서 + PROGRESS.md(진행 상황)
 - **계층 의존 방향:** `api → services → models/db`, `scheduler → collectors → central + models/db`. `api/`와 `services/`는 `central/`을 import하지 않는다.
 - **poller와 api는 별도 프로세스(컨테이너)다.** 같은 이미지에서 진입점만 다르다. uvicorn 워커 수와 무관하게 폴링이 중복되지 않게 한다. poller는 시작할 때 PostgreSQL advisory lock을 잡아 단일 인스턴스를 보장한다.
 - **Mock 모드는 transport 계층에서 구현한다.** `USE_MOCK_DATA=true`이면 `CentralClient`에 `MockCentralTransport`(httpx.MockTransport)를 주입한다. collectors, pagination, 재시도, 토큰 로직은 실제와 똑같은 코드 경로를 탄다. collectors 안에 `if mock:` 분기를 넣지 않는다.
-- **Central 엔드포인트 경로는 `central/endpoints.py` 한 곳에만 정의한다.** New Central API는 버전(`v1alpha1` → `v1` 등)이 바뀔 수 있으니 경로 문자열을 다른 곳에 흩뿌리지 않는다.
+- **Central 엔드포인트 경로는 `central/endpoints.py` 한 곳에만 정의한다.** Central 응답 필드명에 대한 지식은 `collectors/normalize.py` 한 곳에만 둔다(엔드포인트마다 필드명과 enum이 조금씩 다르다. 예: `ONLINE` vs `Online`).
+- 장비 분류(Core/AGG/ACC, UBT/WLC, 건물/층)는 고객사 명명 규칙 정규식(`.env`)으로 한다. 규칙은 `docs/ARCHITECTURE.md` §5에 있다.
 - Central 응답은 collectors에서 **내부 정규화 모델로 변환한 뒤** 저장한다. 원본은 디버깅용으로 `raw`(JSONB)에 저장할 수 있지만, API 응답에 원본 필드를 그대로 노출하지 않는다.
 - 모든 시각은 DB에 **UTC `timestamptz`**로 저장한다. 표시용 변환(Asia/Seoul)은 프론트엔드에서 한다.
 
 ## 6. HPE Central 클라이언트 규칙
 
 - **토큰:** `expires_in`에서 `TOKEN_REFRESH_MARGIN_S`(기본 300초)를 뺀 시점에 선제 갱신한다. 401을 받으면 토큰을 1회 강제 갱신하고 재시도한다. 동시에 여러 요청이 갱신하지 않도록 `asyncio.Lock`을 쓴다.
-- **Rate limit:** 토큰 버킷(`CENTRAL_MAX_RPS`)으로 요청 속도를 미리 제한한다. 429/503을 받으면 `Retry-After`를 우선 따르고, 없으면 지수 백오프에 full jitter를 적용한다(`min(BACKOFF_MAX, BASE * 2^attempt) * random()`). 최대 `CENTRAL_MAX_RETRIES`회 재시도한다.
+- **Rate limit:** Central 한도는 계정 전체 초당 10회이고, 시간당 한도는 `X-RateLimit-*` 헤더로 온다. 토큰 버킷(`CENTRAL_MAX_RPS`, 기본 5)으로 요청 속도를 미리 제한하고, 헤더의 남은 비율이 `CENTRAL_QUOTA_RESERVE_PCT`보다 낮아지면 우선순위가 낮은 잡을 건너뛴다. 429/503을 받으면 `Retry-After`를 우선 따르고, 없으면 지수 백오프에 full jitter를 적용한다(`min(BACKOFF_MAX, BASE * 2^attempt) * random()`). 최대 `CENTRAL_MAX_RETRIES`회 재시도한다.
 - **재시도 대상:** 429, 500, 502, 503, 504, 네트워크 타임아웃. 4xx(401 제외)는 재시도하지 않는다.
 - **Pagination:** 반드시 `paginate()` 제너레이터를 쓴다. 응답의 `next` 커서(또는 `offset`/`total`)로 끝까지 순회하고, 무한 루프 방지를 위해 `max_pages` 안전장치를 둔다.
 - **API 사용량 관측:** 모든 호출 수, 429 횟수, 재시도 횟수를 `poll_runs`에 기록한다.
@@ -116,21 +117,32 @@ docs/          설계 문서 + PROGRESS.md(진행 상황)
 - 스타일은 Tailwind만 쓰고, 다크/라이트 모드는 `class` 전략을 쓴다. 상태 색상(up/down/critical/major/minor)은 디자인 토큰 한 곳에서 정의한다.
 - 린트: `eslint` + `prettier`. 빌드는 `tsc --noEmit && vite build`이다.
 
-## 8. 자주 쓰는 명령 (Phase 2 이후 유효)
+## 8. 자주 쓰는 명령
 
 ```bash
-# 로컬 개발 (Mock 모드)
-cp .env.example .env            # USE_MOCK_DATA=true 확인
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db
-cd backend && uv sync && uv run alembic upgrade head
-uv run uvicorn app.main:app --reload          # API
-uv run python -m app.scheduler                # Poller
-cd frontend && npm ci && npm run dev
+# --- Backend 개발 환경 (pip 또는 uv 둘 다 가능; pyproject는 PEP 621 표준) ---
+cd backend
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev,localdb]"   # localdb = Docker 없이 쓰는 내장 PostgreSQL
+# (uv 사용 시) uv venv && uv pip install -e ".[dev,localdb]"
 
-# 검증
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest
-python scripts/check_readonly.py
-cd frontend && npm run lint && npm run build
+# 테스트: 단위 테스트는 외부 의존이 없다. 통합 테스트는 PostgreSQL을 자동으로 고른다.
+#   TEST_DATABASE_URL이 있으면 그 DB를, 없고 pgserver가 설치되어 있으면 내장 PG를 쓰고, 둘 다 없으면 skip한다.
+.venv/bin/pytest -q
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+python3 ../scripts/check_readonly.py
+
+# DB 마이그레이션 (DATABASE_URL 또는 POSTGRES_* 환경 변수 사용)
+.venv/bin/alembic upgrade head
+.venv/bin/alembic revision --autogenerate -m "describe change"   # 생성 후 반드시 검토
+.venv/bin/alembic check                                            # 모델과 마이그레이션 차이 검출
+
+# 로컬 실행 (Mock 모드). Phase 4 이후에는 docker compose로 대체한다.
+.venv/bin/uvicorn app.main:app --reload --port 8000    # API  → http://localhost:8000/api/v1/docs
+.venv/bin/python -m app.scheduler                      # Poller (별도 프로세스)
+
+# --- Frontend (Phase 3 이후) ---
+cd frontend && npm ci && npm run dev
+npm run lint && npm run build
 ```
 
 ## 9. 작업 방식

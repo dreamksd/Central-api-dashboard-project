@@ -1,0 +1,3 @@
+"""Central API Dashboard backend."""
+
+__version__ = "0.2.0"
