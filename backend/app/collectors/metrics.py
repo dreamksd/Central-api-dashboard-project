@@ -7,11 +7,10 @@ import re
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.central import endpoints as ep
-from app.central.errors import CentralAPIError
 from app.collectors import normalize as n
 from app.collectors.base import (
     CollectorContext,
@@ -22,6 +21,7 @@ from app.collectors.base import (
     gather_limited,
     iso_z,
 )
+from app.core.config import TrafficPort
 from app.models import (
     AppUsageSample,
     ClientCountSample,
@@ -34,6 +34,7 @@ from app.models import (
 
 logger = logging.getLogger(__name__)
 
+APP_COLS = ("category", "health", "tx_bytes", "rx_bytes")
 CONNECTION_TYPES = {"wired": "Wired", "wireless": "Wireless"}
 
 
@@ -140,6 +141,7 @@ async def collect_all_ports(ctx: CollectorContext) -> int:
         for chunk in chunks(port_rows, 1000):
             stmt = insert(SwitchPort).values(list(chunk))
             cols = (
+                "central_interface_id",
                 "port_index",
                 "admin_status",
                 "oper_status",
@@ -172,21 +174,56 @@ async def collect_all_ports(ctx: CollectorContext) -> int:
     return len(port_rows)
 
 
-async def collect_key_ports(ctx: CollectorContext) -> int:
-    """Uplink traffic time series for core/aggregation switches (interface-trends)."""
+async def collect_traffic(ctx: CollectorContext) -> int:
+    """Traffic time series for the configured monitored ports (TRAFFIC_PORTS)."""
     now = ctx.now()
-    switches = await _switches(ctx, ctx.settings.key_switch_role_set)
-    window_start = now - timedelta(seconds=max(900, 3 * ctx.settings.poll_key_ports_interval_s))
+    targets = ctx.settings.traffic_port_list
+    window_start = now - timedelta(seconds=max(900, 3 * ctx.settings.poll_traffic_interval_s))
+    names = {t.device.upper() for t in targets}
+    async with ctx.sessionmaker() as s:
+        devices = {
+            name.upper(): (dev_id, serial)
+            for name, dev_id, serial in (
+                await s.execute(
+                    select(Device.name, Device.id, Device.serial).where(
+                        Device.device_type == "switch",
+                        Device.is_present,
+                        func.upper(Device.name).in_(names),
+                    )
+                )
+            ).all()
+        }
+        iface_ids = {
+            (dev_id, port): iid
+            for dev_id, port, iid in (
+                await s.execute(
+                    select(
+                        SwitchPort.device_id, SwitchPort.port_name, SwitchPort.central_interface_id
+                    )
+                )
+            ).all()
+            if iid
+        }
+    missing = sorted({t.device for t in targets if t.device.upper() not in devices})
 
-    async def fetch(sw: tuple[int, str]) -> tuple[int, list[n.TrafficPoint]]:
-        dev_id, serial = sw
+    async def fetch(target: TrafficPort) -> tuple[int, list[n.TrafficPoint]]:
+        dev_id, serial = devices[target.device.upper()]
         body = await ctx.client.get(
             ep.SWITCH_INTERFACE_TRENDS.format(serial=serial),
-            {"uplink": "true", "filter": f"timestamp gt {iso_z(window_start)}"},
+            {
+                # Central's interface id when known (from the interfaces list), else the port name
+                "interface-id": iface_ids.get((dev_id, target.port), target.port),
+                "filter": f"timestamp gt {iso_z(window_start)}",
+            },
         )
-        return dev_id, n.interface_trends(body, ctx.settings.central_trend_bytes_mode)
+        points = n.interface_trends(body, ctx.settings.central_trend_bytes_mode)
+        mine = [p for p in points if p.port_name in (target.port, "uplinks")]
+        for p in mine:
+            p.port_name = target.port
+        return dev_id, mine
 
-    results = await gather_limited(switches, fetch, ctx.settings.poller_concurrency)
+    present = [t for t in targets if t.device.upper() in devices]
+    results = await gather_limited(present, fetch, ctx.settings.poller_concurrency)
     ok: list[tuple[int, list[n.TrafficPoint]]] = [
         r for r in results if not isinstance(r, BaseException)
     ]
@@ -212,13 +249,9 @@ async def collect_key_ports(ctx: CollectorContext) -> int:
                     set_={c: stmt.excluded[c] for c in ("in_bps", "out_bps", "in_errors")},
                 )
             )
-        # Latest value per port onto switch_ports for "top talkers" widgets.
         for dev_id, points in ok:
-            latest: dict[str, n.TrafficPoint] = {}
-            for p in points:
-                if p.port_name not in latest or p.ts > latest[p.port_name].ts:
-                    latest[p.port_name] = p
-            for p in latest.values():
+            if points:
+                p = max(points, key=lambda x: x.ts)
                 await s.execute(
                     update(SwitchPort)
                     .where(SwitchPort.device_id == dev_id, SwitchPort.port_name == p.port_name)
@@ -226,53 +259,35 @@ async def collect_key_ports(ctx: CollectorContext) -> int:
                 )
         await s.commit()
     errs = errors_of(results)
+    problems = [f"device not found: {', '.join(missing)}"] if missing else []
     if errs:
-        raise PartialFailure(len(rows), f"{len(errs)}/{len(switches)} switches failed: {errs[0]}")
+        problems.append(f"{len(errs)}/{len(present)} ports failed: {errs[0]}")
+    if problems:
+        raise PartialFailure(len(rows), "; ".join(problems))
     return len(rows)
 
 
 # ---------------------------------------------------------------- applications
 async def collect_apps(ctx: CollectorContext) -> int:
+    """Per-site application usage (all clients, no wired/wireless split)."""
     now = ctx.now()
     interval = ctx.settings.poll_apps_interval_s
     start = now - timedelta(seconds=interval)
     sites = await _present_sites(ctx)
-    base = {"start-at": iso_z(start), "end-at": iso_z(now)}
 
-    async def fetch_one(central_id: str, conn: str | None) -> list[n.NormApp]:
-        params = {**base, "site-id": central_id}
-        if conn:
-            params["filter"] = _conn_filter(conn)
+    async def fetch(site: tuple[int, str]) -> tuple[int, list[n.NormApp]]:
+        site_id, central_id = site
+        params = {"site-id": central_id, "start-at": iso_z(start), "end-at": iso_z(now)}
         items = [i async for i in ctx.client.paginate(ep.APPLICATIONS, params, max_pages=1)]
         apps = [a for a in (n.application(i) for i in items) if a is not None]
         apps.sort(key=lambda a: a.tx_bytes + a.rx_bytes, reverse=True)
-        return apps[: ctx.settings.app_top_n_store]
+        return site_id, apps[: ctx.settings.app_top_n_store]
 
-    async def fetch_site(site: tuple[int, str]) -> list[tuple[int, str, list[n.NormApp]]]:
-        site_id, central_id = site
-        if ctx.settings.app_split_by_connection and ctx.app_split_supported is not False:
-            try:
-                out = [
-                    (site_id, conn, await fetch_one(central_id, conn)) for conn in CONNECTION_TYPES
-                ]
-                ctx.app_split_supported = True
-                return out
-            except CentralAPIError as exc:
-                if exc.status_code != 400:
-                    raise
-                logger.warning(
-                    "Applications API rejected connection-type filter; "
-                    "falling back to combined usage"
-                )
-                ctx.app_split_supported = False
-        return [(site_id, "all", await fetch_one(central_id, None))]
-
-    results = await gather_limited(sites, fetch_site, ctx.settings.poller_concurrency)
+    results = await gather_limited(sites, fetch, ctx.settings.poller_concurrency)
     ts = bucket(now, interval)
     rows = [
         {
             "site_id": site_id,
-            "connection_type": conn,
             "app_name": a.name,
             "ts": ts,
             "category": a.category,
@@ -282,7 +297,7 @@ async def collect_apps(ctx: CollectorContext) -> int:
         }
         for r in results
         if not isinstance(r, BaseException)
-        for site_id, conn, apps in r
+        for site_id, apps in [r]
         for a in apps
     ]
     if rows:

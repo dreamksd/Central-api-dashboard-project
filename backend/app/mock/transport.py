@@ -282,7 +282,12 @@ class MockCentralTransport(httpx.AsyncBaseTransport):
             else now - timedelta(hours=3)
         )
         uplink_only = request.url.params.get("uplink", "").lower() == "true"
-        ports = [p for p in self.net.ports(d, now) if p["uplink"] or not uplink_only]
+        iface = request.url.params.get("interface-id")
+        ports = [
+            p
+            for p in self.net.ports(d, now)
+            if (p["uplink"] or not uplink_only) and (not iface or iface in (p["id"], p["name"]))
+        ]
         items = []
         for p in ports:
             samples = []

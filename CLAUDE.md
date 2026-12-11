@@ -53,7 +53,7 @@ HPE New Central(HPE GreenLake 플랫폼) REST API에서 데이터를 **읽기 �
 |---|---|
 | Backend | Python 3.11+, FastAPI, SQLAlchemy 2.x (async, asyncpg), Alembic, APScheduler 3.x, httpx, pydantic-settings, argon2-cffi, PyJWT |
 | DB | PostgreSQL 16 |
-| Frontend | React 18 + Vite + TypeScript, Tailwind CSS, Recharts, TanStack Query v5, React Router |
+| Frontend | React 19 + Vite 8 + TypeScript 6.0 (strict), Tailwind CSS 4, Recharts 3, TanStack Query v5, React Router, Node.js 22.22+ |
 | 인프라 | Docker, Docker Compose, Nginx(리버스 프록시 + 정적 서빙) |
 | CI/CD | GitHub Actions, GHCR, SSH 배포 |
 
@@ -115,7 +115,7 @@ docs/          설계 문서 + PROGRESS.md(진행 상황)
 - 서버 상태는 **TanStack Query만** 쓴다(`refetchInterval`로 자동 새로고침). 전역 상태 라이브러리는 꼭 필요할 때만 쓴다.
 - API 호출은 `src/api/` 모듈에 모은다. 컴포넌트에서 fetch를 직접 하지 않는다.
 - 스타일은 Tailwind만 쓰고, 다크/라이트 모드는 `class` 전략을 쓴다. 상태 색상(up/down/critical/major/minor)은 디자인 토큰 한 곳에서 정의한다.
-- 린트: `eslint` + `prettier`. 빌드는 `tsc --noEmit && vite build`이다.
+- 린트: `eslint` + `prettier`. 빌드는 `tsc -b && vite build`이다(`npm run build`). 디자인 토큰(색, 상태색)은 `src/index.css` 한 곳에 있다.
 
 ## 8. 자주 쓰는 명령
 

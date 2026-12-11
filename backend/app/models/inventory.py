@@ -111,6 +111,7 @@ class SwitchPort(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
     port_name: Mapped[str] = mapped_column(Text)
+    central_interface_id: Mapped[str | None] = mapped_column(Text)
     port_index: Mapped[int | None] = mapped_column(Integer)
     admin_status: Mapped[str | None] = mapped_column(Text)
     oper_status: Mapped[str | None] = mapped_column(Text)

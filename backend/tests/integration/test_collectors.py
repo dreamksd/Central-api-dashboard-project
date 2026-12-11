@@ -66,7 +66,7 @@ async def test_inventory_counts_and_classification(seeded) -> None:  # type: ign
             )
         ).scalar_one()
     assert rows == {"switch": 180, "ap": 650, "gateway": 4}
-    assert roles["core"] == 8 and roles["aggregation"] == 22 and roles["access"] == 150
+    assert roles["core"] == 2 and roles["aggregation"] == 22 and roles["access"] == 156
     assert gws == {"ubt": 2, "wireless": 2}
     assert ap_bldg == 650
 
@@ -75,9 +75,24 @@ async def test_metrics_were_collected(seeded) -> None:  # type: ignore[no-untype
     assert await scalar(seeded, select(func.count()).select_from(ClientCountSample)) == 8
     assert await scalar(seeded, select(func.count()).select_from(SwitchPort)) > 8000
     assert await scalar(seeded, select(func.count()).select_from(PortTrafficSample)) > 0
+    assert await scalar(seeded, select(func.count()).select_from(AppUsageSample)) > 0
+    # Only the 4 configured monitored ports get traffic samples.
     async with seeded.sessionmaker() as s:
-        conn = {r for (r,) in (await s.execute(select(AppUsageSample.connection_type).distinct()))}
-    assert conn == {"wired", "wireless"}
+        ports = set(
+            (
+                await s.execute(
+                    select(Device.name, PortTrafficSample.port_name)
+                    .join(Device, Device.id == PortTrafficSample.device_id)
+                    .distinct()
+                )
+            ).all()
+        )
+    assert ports == {
+        ("DC1-CORE", "1/3/11"),
+        ("DC1-CORE", "1/4/11"),
+        ("DC2-CORE", "1/3/11"),
+        ("DC2-CORE", "1/4/11"),
+    }
     assert await scalar(seeded, select(func.count()).select_from(Alert)) > 0
     # Alerts are linked to devices via names found in the summary text.
     assert (

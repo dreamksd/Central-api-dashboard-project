@@ -2,7 +2,7 @@
 
 Revision ID: 0001
 Revises: 
-Create Date: 2026-12-11 15:25:06.551170
+Create Date: 2026-12-11 16:12:41.060664
 """
 from collections.abc import Sequence
 
@@ -66,7 +66,6 @@ def upgrade() -> None:
     )
     op.create_table('app_usage_samples',
     sa.Column('site_id', sa.BigInteger(), nullable=False),
-    sa.Column('connection_type', sa.Text(), nullable=False),
     sa.Column('app_name', sa.Text(), nullable=False),
     sa.Column('ts', sa.DateTime(timezone=True), nullable=False),
     sa.Column('category', sa.Text(), nullable=True),
@@ -74,10 +73,9 @@ def upgrade() -> None:
     sa.Column('tx_bytes', sa.BigInteger(), nullable=False),
     sa.Column('rx_bytes', sa.BigInteger(), nullable=False),
     sa.ForeignKeyConstraint(['site_id'], ['sites.id'], name=op.f('fk_app_usage_samples_site_id_sites'), ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('site_id', 'connection_type', 'app_name', 'ts', name=op.f('pk_app_usage_samples'))
+    sa.PrimaryKeyConstraint('site_id', 'app_name', 'ts', name=op.f('pk_app_usage_samples'))
     )
     op.create_index('ix_app_usage_samples_ts_brin', 'app_usage_samples', ['ts'], unique=False, postgresql_using='brin')
-    op.create_index('ix_app_usage_samples_type_ts', 'app_usage_samples', ['connection_type', 'ts'], unique=False)
     op.create_table('client_count_samples',
     sa.Column('site_id', sa.BigInteger(), nullable=False),
     sa.Column('connection_type', sa.Text(), nullable=False),
@@ -194,6 +192,7 @@ def upgrade() -> None:
     sa.Column('id', sa.BigInteger(), sa.Identity(always=False), nullable=False),
     sa.Column('device_id', sa.BigInteger(), nullable=False),
     sa.Column('port_name', sa.Text(), nullable=False),
+    sa.Column('central_interface_id', sa.Text(), nullable=True),
     sa.Column('port_index', sa.Integer(), nullable=True),
     sa.Column('admin_status', sa.Text(), nullable=True),
     sa.Column('oper_status', sa.Text(), nullable=True),
@@ -237,7 +236,6 @@ def downgrade() -> None:
     op.drop_table('device_status_samples')
     op.drop_index('ix_client_count_samples_ts_brin', table_name='client_count_samples', postgresql_using='brin')
     op.drop_table('client_count_samples')
-    op.drop_index('ix_app_usage_samples_type_ts', table_name='app_usage_samples')
     op.drop_index('ix_app_usage_samples_ts_brin', table_name='app_usage_samples', postgresql_using='brin')
     op.drop_table('app_usage_samples')
     op.drop_table('users')

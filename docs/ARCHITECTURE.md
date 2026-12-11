@@ -142,8 +142,8 @@ collector
 | 게이트웨이 | `/network-monitoring/v1/gateways` | 1 | ① UBT/무선 |
 | 클라이언트 수 | `/network-monitoring/v1/clients?site-id=..&limit=1&filter=clientConnectionType eq 'Wired'` → `total`만 사용 | 사이트×2 | ② |
 | 스위치 포트 | `/network-monitoring/v1/switches/{serial}/interfaces` | 스위치당 1 | ③ 포트 사용률 |
-| 업링크 트래픽 | `/network-monitoring/v1/switches/{serial}/interface-trends?uplink=true&filter=timestamp gt ..` | 스위치당 1 | ③ 트래픽 |
-| 애플리케이션 | `/network-monitoring/v1/applications?site-id=..&start-at=..&end-at=..&limit=1000` | 사이트×2 | ④ 사용량 + 체감 품질(experience) |
+| 모니터링 포트 트래픽 | `/network-monitoring/v1/switches/{serial}/interface-trends?interface-id=..&filter=timestamp gt ..` | 포트당 1 (기본 4) | ③ 트래픽 |
+| 애플리케이션 | `/network-monitoring/v1/applications?site-id=..&start-at=..&end-at=..&limit=1000` | 사이트×1 | ④ 사용량 + 체감 품질(experience) |
 | 알람 | `/network-notifications/v1/alerts?filter=status eq 'Active'` | 1~2 | ⑤ |
 
 **검증하면서 알게 된 점과 대응:**
@@ -151,14 +151,15 @@ collector
 - **interface-trends는 bps가 아니라 바이트 샘플(RX/TX bytes)을 준다.** → 샘플 간격으로 나눠 bps로 환산한다. 값이 구간별 증분(delta)인지 누적 카운터(counter)인지는 `CENTRAL_TREND_BYTES_MODE`로 고른다(기본 delta). ⚠ 실제 테넌트에서 한 번 확인이 필요하다.
 - **interfaces 목록에는 트래픽 필드가 없다.** 상태, 속도, `uplink` 플래그만 있다. 그래서 포트 사용률(interfaces)과 트래픽(interface-trends)을 따로 수집한다.
 - **alerts에는 장비 시리얼 필드가 없다.** 장비명은 `summary` 문장 안에만 나온다. → 요약 문장을 토큰으로 나눠 DB의 장비명과 대소문자 무시로 맞춰 본다(`find_device_name`). 명명 규칙이 일정해서 매칭률이 높다.
-- **applications는 시간 범위가 필수이고 최대 7일**이다. 유선/무선 구분 필터는 문서에서 확인하지 못했다. → `clientConnectionType` 필터를 먼저 시도하고, 400이 오면 사이트 합계(`connection_type='all'`)로 자동 전환한다. API는 `source_connection_type`으로 실제 데이터 출처를 알려준다.
+- **applications는 시간 범위가 필수이고 최대 7일**이다. 운영 요구사항상 유선/무선을 구분하지 않고 **사이트별 앱 사용량 합계만** 수집한다(사이트당 1회).
+- **트래픽은 지정한 포트만 수집한다.** `TRAFFIC_PORTS`(`장비명:포트:wired|wireless:라벨`)에 적힌 포트만 interface-trends로 조회한다. 기본값은 DC1-CORE/DC2-CORE의 `1/3/11`(유선트래픽-01/02)과 `1/4/11`(무선트래픽-01/02)이다. `interface-id`에는 interfaces 목록에서 저장해 둔 Central 인터페이스 id(`switch_ports.central_interface_id`)를 쓰고, 아직 없으면 포트 이름을 쓴다. 장비를 찾지 못하면 잡이 `partial`로 기록된다.
 - **clients 응답의 `total`은 schema상 선택 필드**다. → `total`이 없으면 페이지를 돌며 직접 센다.
 
 ## 4. 폴링 스케줄과 API 호출 예산
 
 ### 4.1 기본 스케줄 (환경 변수로 조정)
 
-가정: 사이트 4개, 스위치 180대(Core 8 + AGG 22 = 핵심 30대), AP 650대, 게이트웨이 4대.
+가정: 사이트 4개, 스위치 180대(Core 2 + AGG 22 + Access 156), AP 650대, 게이트웨이 4대, 트래픽 모니터링 포트 4개.
 
 | 잡 | 기본 주기 | 1회 호출 | 시간당 | 우선순위 |
 |---|---|---|---|---|
@@ -166,10 +167,10 @@ collector
 | `poll_devices` | 2분 | 3 | 90 | 높음 |
 | `poll_alerts` | 1분 | 1~2 | ~90 | 높음 |
 | `poll_clients` | 5분 | 8 | 96 | 높음 |
-| `poll_key_ports` (Core/AGG 업링크 트래픽) | 5분 | ~30 | 360 | 낮음 |
+| `poll_traffic` (모니터링 포트 4개 트래픽) | 5분 | 4 | 48 | 낮음 |
 | `poll_all_ports` (전체 포트 상태) | 60분 | ~180 | 180 | 낮음 |
-| `poll_apps` | 15분 | 8 | 32 | 낮음 |
-| **합계** | | | **약 850/시간 (약 2만/일)** | |
+| `poll_apps` | 15분 | 4 | 16 | 낮음 |
+| **합계** | | | **약 530/시간 (약 1.3만/일)** | |
 
 - 순간 속도: `CENTRAL_MAX_RPS=5`. Central 한도는 **계정 전체 초당 10회**이므로, 다른 연동 도구가 쓸 여유를 남긴다. 가장 큰 잡(`poll_all_ports`, 180회)도 약 36초면 끝난다.
 
@@ -182,7 +183,7 @@ collector
 
 | 장비 | 명명 규칙 | 예시 | 분류 결과 | 추출 |
 |---|---|---|---|---|
-| 코어 스위치 | `*-CORE` (끝에 번호 허용) | `HQ-CORE-1` | `switch_role=core` | building(앞부분) |
+| 코어 스위치 | `*-CORE` (끝에 번호 허용) | `DC1-CORE` | `switch_role=core` | building(앞부분) |
 | AGG 스위치 | `건물약자-AGG-번호` | `HQA-AGG-01` | `aggregation` | building |
 | Access 스위치 | `건물약자-ACC-번호` | `HQA-ACC-12` | `access` | building |
 | AP | `건물약자-층-AP-번호` | `HQA-3F-AP-07`, `HQA-B1-AP-01` | — | building, floor |
@@ -210,8 +211,8 @@ collector
 ## 7. Mock 모드
 
 - `USE_MOCK_DATA=true`이면 `CentralClient`의 내부 transport가 `MockCentralTransport`로 바뀐다. 토큰 발급도 mock 응답이 처리하므로 HPE 자격 증명이 필요 없다.
-- 생성 규모(환경 변수): 사이트 `MOCK_SITE_COUNT`(4, 건물 11개), 스위치 180(사이트당 Core 2 = 8 / 건물당 AGG 2 = 22 / Access 150), GW 4(UBT 2 / WLC 2), AP 650(건물·층별 분산)
-- 이름은 고객사 명명 규칙을 따르되 모두 가상이다(예: `HQ-CORE-1`, `HQA-AGG-01`, `HQA-ACC-12`, `HQA-3F-AP-07`, `UBT-1`, `WLC-1`). 실제 사이트명/건물명을 쓰지 않는다.
+- 생성 규모(환경 변수): 사이트 `MOCK_SITE_COUNT`(4, 건물 11개), 스위치 180(Core 2 = `DC1-CORE`/`DC2-CORE` 섀시, 포트 `1/슬롯/포트` / 건물당 AGG 2 = 22 / Access 156), GW 4(UBT 2 / WLC 2), AP 650(건물·층별 분산)
+- 이름은 고객사 명명 규칙을 따르되 모두 가상이다(예: `DC1-CORE`, `HQA-AGG-01`, `HQA-ACC-12`, `HQA-3F-AP-07`, `UBT-1`, `WLC-1`). 실제 사이트명/건물명을 쓰지 않는다.
 - **결정성:** `MOCK_SEED`로 인벤토리를 고정한다. 지표는 시각 기반 함수(업무시간 피크, 점심 저점, 야간 저점 사인 곡선 + 노이즈)로 만들어 새로고침해도 자연스럽게 이어진다.
 - **장애 시뮬레이션:** 20분 단위 창마다 AP 약 1.1%, Access 약 0.7%가 down된다(며칠씩 계속 down인 AP도 소수 있음). 복구되면 알람이 cleared 처리된다. 이와 별도로 CPU 과다, PoE 초과, 포트 플래핑, 채널 혼잡, 전원부 장애 같은 알람을 시간대별로 확률적으로 만든다.
 - **429 주입:** `MOCK_RATE_LIMIT_PROB`(기본 0.02) 확률로 `429 + Retry-After`를 응답해 백오프 경로를 항상 실행한다.

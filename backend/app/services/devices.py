@@ -17,6 +17,7 @@ from app.schemas.dashboard import (
     AlertOut,
     ClientTotals,
     DeviceDetail,
+    DeviceDot,
     DeviceOut,
     DeviceTotals,
     DownDeviceOut,
@@ -233,6 +234,27 @@ async def list_devices(
     )
     sites = await site_map(session)
     return [DeviceOut(**device_out(d, sites)) for d in rows], total
+
+
+async def status_map(session: AsyncSession) -> list[DeviceDot]:
+    rows = (
+        await session.execute(
+            select(
+                Device.serial,
+                Device.name,
+                DEVICE_CLASS_SQL,
+                Device.site_id,
+                Device.building,
+                Device.status,
+            )
+            .where(Device.is_present)
+            .order_by(Device.site_id, Device.building.nulls_first(), Device.name)
+        )
+    ).all()
+    return [
+        DeviceDot(serial=a, name=b, device_class=c, site_id=d, building=e, status=f)
+        for a, b, c, d, e, f in rows
+    ]
 
 
 async def down_devices(session: AsyncSession, site_id: int | None) -> list[DownDeviceOut]:

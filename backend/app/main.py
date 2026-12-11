@@ -13,6 +13,7 @@ from app.api.errors import install_error_handlers
 from app.api.v1 import api_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging
+from app.core.security import check_jwt_secret
 from app.db.session import dispose_engine, get_sessionmaker
 from app.services.auth import seed_admin
 
@@ -21,6 +22,7 @@ from app.services.auth import seed_admin
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
+    check_jwt_secret(settings)
     async with get_sessionmaker()() as session:
         await seed_admin(session, settings)
     yield

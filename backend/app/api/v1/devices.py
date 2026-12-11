@@ -14,6 +14,7 @@ from app.models import Device, Site
 from app.schemas.common import Envelope, Meta
 from app.schemas.dashboard import (
     DeviceDetail,
+    DeviceDot,
     DeviceOut,
     DownDeviceOut,
     RoleUpdate,
@@ -80,6 +81,16 @@ async def status_summary(
     return Envelope(
         data=await svc.status_summary(session, group_by),
         meta=Meta(data_as_of=await last_success(session, "poll_devices")),
+    )
+
+
+@router.get("/devices/status-map", response_model=Envelope[list[DeviceDot]])
+async def status_map(_: CurrentUser, session: SessionDep) -> Envelope[list[DeviceDot]]:
+    """Every present device with its status - feeds the dashboard LED matrix."""
+    data = await svc.status_map(session)
+    return Envelope(
+        data=data,
+        meta=Meta(total=len(data), data_as_of=await last_success(session, "poll_devices")),
     )
 
 

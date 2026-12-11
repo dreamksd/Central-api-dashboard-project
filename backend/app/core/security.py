@@ -51,6 +51,11 @@ class InvalidTokenError(Exception):
     pass
 
 
+def check_jwt_secret(settings: Settings) -> None:
+    """Fail fast at API startup instead of returning 500 on the first login."""
+    _secret(settings)
+
+
 def _secret(settings: Settings) -> str:
     secret = settings.jwt_secret.get_secret_value()
     if len(secret) < 32:

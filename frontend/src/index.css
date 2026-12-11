@@ -1,0 +1,105 @@
+@import "tailwindcss";
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Design tokens. Light is the alternate theme; dark ("rack slate") is the NOC default.
+ * Status colors are fixed across themes and always paired with an icon + label.
+ */
+:root {
+  --bg: #edf0f3;
+  --panel: #ffffff;
+  --panel-2: #f5f7f9;
+  --line: #d6dde4;
+  --ink: #17202a;
+  --ink-2: #566472;
+  --ink-3: #8592a0;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --dot-up: #7cc98a;
+  --dot-unknown: #b8c1ca;
+  --focus: #257de0;
+}
+
+.dark {
+  --bg: #111922;
+  --panel: #18222d;
+  --panel-2: #1d2935;
+  --line: #263240;
+  --ink: #e2e8ef;
+  --ink-2: #8b98a7;
+  --ink-3: #5f6c7b;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --dot-up: #1f6b33;
+  --dot-unknown: #3a4654;
+  --focus: #338ced;
+}
+
+@theme inline {
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", sans-serif;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-dot-up: var(--dot-up);
+  --color-dot-unknown: var(--dot-unknown);
+  --color-good: #0aac23;
+  --color-warning: #fbb315;
+  --color-serious: #f18a59;
+  --color-critical: #dc3c3d;
+}
+
+html {
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--ink);
+  font-feature-settings: "tnum" 1; /* aligned, non-jumping numbers everywhere */
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* The one orchestrated motion: failed devices breathe in the LED matrix. */
+@keyframes led-alarm {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(220 60 61 / 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgb(220 60 61 / 0);
+  }
+}
+.led-down {
+  animation: led-alarm 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .led-down {
+    animation: none;
+    box-shadow: 0 0 0 2px rgb(220 60 61 / 0.35);
+  }
+}
+
+/* Recharts: keep axes and grid recessive. */
+.recharts-cartesian-grid line {
+  stroke: var(--line);
+}
+.recharts-text {
+  fill: var(--ink-3);
+  font-size: 11px;
+}

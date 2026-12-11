@@ -8,6 +8,7 @@ from sqlalchemy import Float, cast, func, literal, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import TrafficPort
 from app.core.errors import ApiError
 from app.models import AppUsageSample, ClientCountSample, Device, PortTrafficSample, SwitchPort
 from app.schemas.dashboard import (
@@ -18,9 +19,13 @@ from app.schemas.dashboard import (
     ClientPoint,
     ClientsCurrent,
     ClientsTrend,
+    GroupTotal,
+    MonitoredPort,
+    MonitoredTraffic,
+    MonitoredTrend,
+    PortSeries,
     SiteClients,
     SwitchPortUsage,
-    TopTrafficPort,
     TrafficPoint,
     TrafficSeries,
 )
@@ -161,59 +166,81 @@ async def list_ports(session: AsyncSession, serial: str) -> list[SwitchPort]:
     )
 
 
-async def traffic_top(
-    session: AsyncSession,
-    metric: str,
-    limit: int,
-    window_s: int,
-    uplink_only: bool,
-    site_id: int | None,
-) -> list[TopTrafficPort]:
-    since = datetime.now(UTC) - timedelta(seconds=window_s)
-    order = {
-        "in": SwitchPort.in_bps,
-        "out": SwitchPort.out_bps,
-        "total": SwitchPort.in_bps + SwitchPort.out_bps,
-    }.get(metric)
-    if order is None:
-        raise ApiError(400, "metric must be in, out or total")
-    q = (
-        select(Device.serial, Device.name, Device.switch_role, SwitchPort)
-        .join(Device, Device.id == SwitchPort.device_id)
-        .where(
-            Device.is_present,
-            SwitchPort.in_bps.is_not(None),
-            SwitchPort.traffic_updated_at >= since,
-        )
-        .order_by(order.desc())
-        .limit(limit)
-    )
-    if uplink_only:
-        q = q.where(SwitchPort.is_uplink)
-    if site_id is not None:
-        q = q.where(Device.site_id == site_id)
+async def _monitored_ports(
+    session: AsyncSession, targets: list[TrafficPort]
+) -> list[tuple[TrafficPort, Device | None, SwitchPort | None]]:
+    names = {t.device.upper() for t in targets}
+    devices = {
+        d.name.upper(): d
+        for d in (
+            await session.execute(select(Device).where(func.upper(Device.name).in_(names)))
+        ).scalars()
+    }
+    ports = {
+        (p.device_id, p.port_name): p
+        for p in (
+            await session.execute(
+                select(SwitchPort).where(SwitchPort.device_id.in_([d.id for d in devices.values()]))
+            )
+        ).scalars()
+    }
     out = []
-    for serial, name, role, p in (await session.execute(q)).all():
+    for t in targets:
+        d = devices.get(t.device.upper())
+        out.append((t, d, ports.get((d.id, t.port)) if d else None))
+    return out
+
+
+async def monitored_traffic(session: AsyncSession, targets: list[TrafficPort]) -> MonitoredTraffic:
+    items: list[MonitoredPort] = []
+    totals = {"wired": GroupTotal(in_bps=0, out_bps=0), "wireless": GroupTotal(in_bps=0, out_bps=0)}
+    for t, d, p in await _monitored_ports(session, targets):
+        in_bps = p.in_bps if p else None
+        out_bps = p.out_bps if p else None
+        speed = p.speed_mbps if p else None
         util = (
-            round(100 * max(p.in_bps or 0, p.out_bps or 0) / (p.speed_mbps * 1e6), 1)
-            if p.speed_mbps
+            round(100 * max(in_bps or 0, out_bps or 0) / (speed * 1e6), 1)
+            if speed and in_bps is not None
             else None
         )
-        out.append(
-            TopTrafficPort(
-                serial=serial,
-                switch_name=name,
-                switch_role=role,
-                port_name=p.port_name,
-                description=p.description,
-                in_bps=p.in_bps or 0,
-                out_bps=p.out_bps or 0,
-                speed_mbps=p.speed_mbps,
+        items.append(
+            MonitoredPort(
+                label=t.label,
+                group=t.group,  # type: ignore[arg-type]
+                device_name=d.name if d else t.device,
+                serial=d.serial if d else None,
+                port_name=t.port,
+                status=p.oper_status if p else None,
+                speed_mbps=speed,
+                in_bps=in_bps,
+                out_bps=out_bps,
                 utilization_pct=util,
-                updated_at=p.traffic_updated_at,
+                updated_at=p.traffic_updated_at if p else None,
             )
         )
-    return out
+        g = totals[t.group]
+        g.in_bps += in_bps or 0
+        g.out_bps += out_bps or 0
+    return MonitoredTraffic(ports=items, totals=totals)
+
+
+async def monitored_trend(
+    session: AsyncSession,
+    targets: list[TrafficPort],
+    frm: datetime,
+    to: datetime,
+    bucket_name: str,
+    bucket_s: int,
+) -> MonitoredTrend:
+    series = []
+    for t, d, _p in await _monitored_ports(session, targets):
+        points: list[TrafficPoint] = []
+        if d is not None:
+            points = (
+                await port_traffic(session, d.serial, t.port, frm, to, bucket_name, bucket_s)
+            ).series
+        series.append(PortSeries(label=t.label, group=t.group, points=points))  # type: ignore[arg-type]
+    return MonitoredTrend(bucket=bucket_name, series=series)
 
 
 async def port_traffic(
@@ -258,34 +285,10 @@ async def port_traffic(
 
 
 # ---------------------------------------------------------------- applications
-async def _app_source(session: AsyncSession, connection_type: str, since: datetime) -> str:
-    """Use wired/wireless rows if collected, else fall back to combined ('all') rows."""
-    has = (
-        await session.execute(
-            select(func.count())
-            .select_from(AppUsageSample)
-            .where(AppUsageSample.connection_type == connection_type, AppUsageSample.ts >= since)
-        )
-    ).scalar_one()
-    return connection_type if has else "all"
-
-
 async def apps_top(
-    session: AsyncSession,
-    connection_type: str,
-    window: str,
-    window_s: int,
-    limit: int,
-    site_id: int | None,
+    session: AsyncSession, window: str, window_s: int, limit: int, site_id: int | None
 ) -> AppTop:
-    if connection_type not in ("wired", "wireless", "all"):
-        raise ApiError(400, "connection_type must be wired, wireless or all")
     since = datetime.now(UTC) - timedelta(seconds=window_s)
-    source = (
-        connection_type
-        if connection_type == "all"
-        else await _app_source(session, connection_type, since)
-    )
     total_expr = AppUsageSample.tx_bytes + AppUsageSample.rx_bytes
     q = (
         select(
@@ -296,7 +299,7 @@ async def apps_top(
             # health reported in the most recent sample
             array_agg(aggregate_order_by(AppUsageSample.health, AppUsageSample.ts.desc()))[1],
         )
-        .where(AppUsageSample.connection_type == source, AppUsageSample.ts >= since)
+        .where(AppUsageSample.ts >= since)
         .group_by(AppUsageSample.app_name)
         .order_by(func.sum(total_expr).desc())
     )
@@ -304,20 +307,22 @@ async def apps_top(
         q = q.where(AppUsageSample.site_id == site_id)
     rows = (await session.execute(q)).all()
     grand = sum(int(tx) + int(rx) for _, _, tx, rx, _ in rows)
-    items = []
-    for name, cat, tx, rx, health in rows[:limit]:
-        total = int(tx) + int(rx)
-        items.append(
-            AppItem(
-                app_name=name,
-                category=cat,
-                health=health,
-                tx_bytes=int(tx),
-                rx_bytes=int(rx),
-                total_bytes=total,
-                share_pct=round(100 * total / grand, 1) if grand else 0.0,
-            )
+
+    def share(total: int) -> float:
+        return round(100 * total / grand, 1) if grand else 0.0
+
+    items = [
+        AppItem(
+            app_name=name,
+            category=cat,
+            health=health,
+            tx_bytes=int(tx),
+            rx_bytes=int(rx),
+            total_bytes=int(tx) + int(rx),
+            share_pct=share(int(tx) + int(rx)),
         )
+        for name, cat, tx, rx, health in rows[:limit]
+    ]
     rest = rows[limit:]
     if rest:
         tx = sum(int(r[2]) for r in rest)
@@ -330,39 +335,26 @@ async def apps_top(
                 tx_bytes=tx,
                 rx_bytes=rx,
                 total_bytes=tx + rx,
-                share_pct=round(100 * (tx + rx) / grand, 1) if grand else 0.0,
+                share_pct=share(tx + rx),
             )
         )
-    return AppTop(
-        connection_type=connection_type,
-        source_connection_type=source,
-        window=window,
-        items=items,
-        total_bytes=grand,
-    )
+    return AppTop(window=window, items=items, total_bytes=grand)
 
 
 async def app_trend(
     session: AsyncSession,
     app_name: str,
-    connection_type: str,
     frm: datetime,
     to: datetime,
     bucket_name: str,
     bucket_s: int,
 ) -> AppTrend:
-    source = (
-        connection_type
-        if connection_type == "all"
-        else await _app_source(session, connection_type, frm)
-    )
     b = _date_bin(bucket_s, AppUsageSample.ts).label("b")
     rows = (
         await session.execute(
             select(b, cast(func.sum(AppUsageSample.tx_bytes + AppUsageSample.rx_bytes), Float))
             .where(
                 AppUsageSample.app_name == app_name,
-                AppUsageSample.connection_type == source,
                 AppUsageSample.ts >= frm,
                 AppUsageSample.ts < to,
             )

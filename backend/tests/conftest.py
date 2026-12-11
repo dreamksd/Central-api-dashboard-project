@@ -147,7 +147,7 @@ async def seeded(ctx: object) -> object:
         "poll_alerts",
         "poll_clients",
         "poll_all_ports",
-        "poll_key_ports",
+        "poll_traffic",
         "poll_apps",
     ):
         status = await run_job(ctx, JOBS[name])  # type: ignore[arg-type]

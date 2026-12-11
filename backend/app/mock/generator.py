@@ -4,7 +4,7 @@
 * Metrics are pure functions of wall-clock time (diurnal curve + hashed noise), so values
   move naturally between polls and survive restarts without stored state.
 * Device names follow the customer's naming convention:
-    core  <SITE>-CORE-<n>        agg  <BLDG>-AGG-<nn>      access  <BLDG>-ACC-<nn>
+    core  DC1-CORE / DC2-CORE    agg  <BLDG>-AGG-<nn>      access  <BLDG>-ACC-<nn>
     AP    <BLDG>-<FLOOR>-AP-<nn> gw   UBT-<n> / WLC-<n>
   All names are fictional.
 """
@@ -69,8 +69,11 @@ _APP_CATALOG = [
     ("NTP", "Network Service", 0.05, 0.05),
 ]
 
+# Core chassis ports carrying the campus wired / wireless aggregate traffic.
+MONITORED_CORE_PORTS = {"1/3/11": "WIRED-TRAFFIC", "1/4/11": "WIRELESS-TRAFFIC"}
+
 _SWITCH_MODELS = {
-    "core": ("CX 8360-48Y8C", "10.14.1000", 48, 25000),
+    "core": ("CX 8400 Chassis", "10.14.1000", 96, 25000),  # 4 line cards x 24
     "aggregation": ("CX 8325-48Y8C", "10.14.1000", 32, 10000),
     "access": ("CX 6300M 48G", "10.13.1050", 52, 1000),
 }
@@ -231,26 +234,27 @@ class MockNetwork:
                 )
             )
 
-        # Switches: 2 core per site, 2 agg per building, rest access.
-        n_core = 2 * len(self.sites)
+        # Switches: 2 campus core chassis (DC1/DC2) at the first site, 2 agg per building,
+        # rest access.
+        n_core = 2
         n_agg = 2 * len(all_buildings)
         n_acc = max(0, n_sw - n_core - n_agg)
+        m, fw, ports, speed = _SWITCH_MODELS["core"]
+        for n in (1, 2):
+            add(
+                "SW",
+                "core",
+                f"DC{n}-CORE",
+                self.sites[0],
+                None,
+                None,
+                m,
+                fw,
+                f"10.0.0.{n}",
+                ports,
+                speed,
+            )
         for si, site in enumerate(self.sites):
-            m, fw, ports, speed = _SWITCH_MODELS["core"]
-            for n in (1, 2):
-                add(
-                    "SW",
-                    "core",
-                    f"{site.code}-CORE-{n}",
-                    site,
-                    None,
-                    None,
-                    m,
-                    fw,
-                    f"10.{si}.0.{n}",
-                    ports,
-                    speed,
-                )
             m, fw, ports, speed = _SWITCH_MODELS["aggregation"]
             for bi, b in enumerate(site.buildings):
                 for n in (1, 2):
@@ -393,7 +397,8 @@ class MockNetwork:
         ratio = 0.55 + 0.4 * self.h("portratio", d.serial)
         result = []
         for i in range(1, d.port_count + 1):
-            name = f"1/1/{i}"
+            # core chassis: member 1, slot 1..4, port 1..24
+            name = f"1/{(i - 1) // 24 + 1}/{(i - 1) % 24 + 1}" if d.role == "core" else f"1/1/{i}"
             uplink, desc, speed, neighbour = False, "", d.port_speed, None
             if d.role == "access":
                 if i > 48:
@@ -410,14 +415,15 @@ class MockNetwork:
             elif d.role == "aggregation":
                 uplink = i <= 2
                 speed = 100000 if uplink else 10000
-                desc = f"UPLINK-TO-{d.site.code}-CORE-{i}" if uplink else "DOWNLINK-ACC"
+                desc = f"UPLINK-TO-DC{i}-CORE" if uplink else "DOWNLINK-ACC"
                 up = uplink or i <= 2 + 20 * ratio
-            else:  # core
-                uplink = i >= d.port_count - 1
-                speed = 100000 if uplink else 25000
-                desc = "UPLINK-TO-FW" if uplink else "DOWNLINK-AGG"
-                up = uplink or i <= 8 + 20 * ratio
-            if uplink and up:
+            else:  # core: 1/3/11 wired and 1/4/11 wireless aggregate traffic links
+                special = MONITORED_CORE_PORTS.get(name)
+                uplink = special is not None
+                speed = 40000 if uplink else 25000
+                desc = special or "DOWNLINK-AGG"
+                up = uplink or (name.startswith(("1/1/", "1/2/")) and i % 24 <= 12)
+            if uplink and up and desc.startswith("UPLINK-TO-"):
                 neighbour = desc.removeprefix("UPLINK-TO-")
             oper = "Up" if (up and not down) else "Down"
             result.append(
@@ -447,6 +453,10 @@ class MockNetwork:
         bucket = int(t.timestamp()) // SAMPLE_S
         speed_bps = int(port["speed"]) * 1_000_000  # type: ignore[call-overload]
         base = {"core": 0.35, "aggregation": 0.18, "access": 0.06}.get(d.role, 0.05)
+        if port.get("description") == "WIRED-TRAFFIC":
+            base = 0.30
+        elif port.get("description") == "WIRELESS-TRAFFIC":
+            base = 0.22
         util = base * d.capacity * (0.15 + 0.85 * diurnal(t))
         rx = util * (0.85 + 0.3 * self.h("rx", d.serial, port["name"], bucket))
         tx = util * 0.7 * (0.85 + 0.3 * self.h("tx", d.serial, port["name"], bucket))

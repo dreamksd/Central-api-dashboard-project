@@ -33,8 +33,6 @@ class CollectorContext:
     sessionmaker: async_sessionmaker[AsyncSession]
     classifier: DeviceClassifier
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
-    # Learned at runtime: does /applications accept a clientConnectionType filter?
-    app_split_supported: bool | None = None
 
 
 def bucket(t: datetime, seconds: int) -> datetime:

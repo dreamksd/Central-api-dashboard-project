@@ -21,6 +21,7 @@ clf = DeviceClassifier(Settings())
 @pytest.mark.parametrize(
     ("dtype", "name", "srole", "grole", "bldg", "floor"),
     [
+        ("switch", "DC1-CORE", "core", None, "DC1", None),
         ("switch", "HQ-CORE", "core", None, "HQ", None),
         ("switch", "HQ-CORE-1", "core", None, "HQ", None),
         ("switch", "MAIN-B1-CORE", "core", None, "MAIN", None),
@@ -46,6 +47,19 @@ def test_classification_follows_naming_convention(
 ) -> None:
     c = clf.classify(dtype, name)
     assert (c.switch_role, c.gateway_role, c.building, c.floor) == (srole, grole, bldg, floor)
+
+
+def test_traffic_ports_parsing() -> None:
+    from app.core.config import parse_traffic_ports
+
+    ports = parse_traffic_ports("DC1-CORE:1/3/11:wired:유선트래픽-01, DC2-CORE:1/4/11:wireless:W2")
+    assert [(p.device, p.port, p.group, p.label) for p in ports] == [
+        ("DC1-CORE", "1/3/11", "wired", "유선트래픽-01"),
+        ("DC2-CORE", "1/4/11", "wireless", "W2"),
+    ]
+    with pytest.raises(ValueError):
+        parse_traffic_ports("DC1-CORE:1/3/11:fiber:x")
+    assert len(Settings(_env_file=None).traffic_port_list) == 4
 
 
 def test_device_class() -> None:
@@ -139,7 +153,7 @@ def test_mock_network_matches_production_scale_and_naming() -> None:
             assert c.gateway_role == d.role, d.name
         else:
             assert (c.building, c.floor) == (d.building, d.floor), d.name
-    assert roles["core"] == 8 and roles["aggregation"] > 0
+    assert roles["core"] == 2 and roles["aggregation"] > 0
     assert len({d.serial for d in net.devices}) == len(net.devices)
     assert [d.name for d in MockNetwork(seed=42).devices] == [d.name for d in net.devices]
 

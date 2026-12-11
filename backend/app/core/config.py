@@ -5,6 +5,7 @@ This module is the ONLY place that reads the environment (see CLAUDE.md).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -16,6 +17,28 @@ MOCK_CENTRAL_BASE_URL = "https://mock-central.invalid"
 
 # Look for `.env` in the repo root first (monorepo layout), then the CWD.
 _ENV_FILES = (Path(__file__).resolve().parents[3] / ".env", Path(".env"))
+
+
+@dataclass(frozen=True)
+class TrafficPort:
+    device: str
+    port: str
+    group: str  # wired | wireless
+    label: str
+
+
+def parse_traffic_ports(value: str) -> list[TrafficPort]:
+    ports = []
+    for entry in (e.strip() for e in value.split(",")):
+        if not entry:
+            continue
+        parts = [p.strip() for p in entry.split(":")]
+        if len(parts) != 4 or parts[2] not in ("wired", "wireless") or not all(parts):
+            raise ValueError(
+                f"TRAFFIC_PORTS entry {entry!r} must be DEVICE:PORT:wired|wireless:LABEL"
+            )
+        ports.append(TrafficPort(*parts))
+    return ports
 
 
 class Settings(BaseSettings):
@@ -80,12 +103,15 @@ class Settings(BaseSettings):
     poll_devices_interval_s: int = 120
     poll_clients_interval_s: int = 300
     poll_alerts_interval_s: int = 60
-    poll_key_ports_interval_s: int = 300
+    poll_traffic_interval_s: int = 300
     poll_all_ports_interval_s: int = 3600
     poll_apps_interval_s: int = 900
-    key_switch_roles: str = "core,aggregation"
+    # Monitored traffic ports: comma-separated DEVICE:PORT:GROUP:LABEL (GROUP = wired|wireless)
+    traffic_ports: str = (
+        "DC1-CORE:1/3/11:wired:유선트래픽-01,DC1-CORE:1/4/11:wireless:무선트래픽-01,"
+        "DC2-CORE:1/3/11:wired:유선트래픽-02,DC2-CORE:1/4/11:wireless:무선트래픽-02"
+    )
     app_top_n_store: int = 50
-    app_split_by_connection: bool = True
     poller_concurrency: int = 5
 
     # ---- Retention ----
@@ -101,6 +127,12 @@ class Settings(BaseSettings):
     gateway_ubt_regex: str = r"(?i)^UBT-\d+$"
     gateway_wireless_regex: str = r"(?i)^WLC-\d+$"
     uplink_port_desc_regex: str = r"(?i)(uplink|to[-_ ]?(core|agg))"
+
+    @field_validator("traffic_ports")
+    @classmethod
+    def _check_traffic_ports(cls, v: str) -> str:
+        parse_traffic_ports(v)
+        return v
 
     @field_validator("central_trend_bytes_mode")
     @classmethod
@@ -148,8 +180,8 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
-    def key_switch_role_set(self) -> set[str]:
-        return {r.strip().lower() for r in self.key_switch_roles.split(",") if r.strip()}
+    def traffic_port_list(self) -> list[TrafficPort]:
+        return parse_traffic_ports(self.traffic_ports)
 
     @property
     def is_production(self) -> bool:
@@ -161,7 +193,7 @@ class Settings(BaseSettings):
             "poll_devices": self.poll_devices_interval_s,
             "poll_clients": self.poll_clients_interval_s,
             "poll_alerts": self.poll_alerts_interval_s,
-            "poll_key_ports": self.poll_key_ports_interval_s,
+            "poll_traffic": self.poll_traffic_interval_s,
             "poll_all_ports": self.poll_all_ports_interval_s,
             "poll_apps": self.poll_apps_interval_s,
         }

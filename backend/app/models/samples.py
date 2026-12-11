@@ -73,16 +73,11 @@ class PortUsageSample(Base):
 
 class AppUsageSample(Base):
     __tablename__ = "app_usage_samples"
-    __table_args__ = (
-        _brin("app_usage_samples"),
-        Index("ix_app_usage_samples_type_ts", "connection_type", "ts"),
-    )
+    __table_args__ = (_brin("app_usage_samples"),)
 
     site_id: Mapped[int] = mapped_column(
         ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
     )
-    # wired | wireless | all (when the API cannot split by connection type)
-    connection_type: Mapped[str] = mapped_column(Text, primary_key=True)
     app_name: Mapped[str] = mapped_column(Text, primary_key=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
     category: Mapped[str | None] = mapped_column(Text)

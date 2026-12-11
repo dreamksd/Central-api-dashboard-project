@@ -152,17 +152,28 @@ class SwitchPortUsage(BaseModel):
     utilization_pct: float
 
 
-class TopTrafficPort(BaseModel):
-    serial: str
-    switch_name: str
-    switch_role: str | None
+class MonitoredPort(BaseModel):
+    label: str
+    group: Literal["wired", "wireless"]
+    device_name: str
+    serial: str | None
     port_name: str
-    description: str | None
-    in_bps: int
-    out_bps: int
+    status: str | None  # port oper status
     speed_mbps: int | None
+    in_bps: int | None
+    out_bps: int | None
     utilization_pct: float | None
     updated_at: datetime | None
+
+
+class GroupTotal(BaseModel):
+    in_bps: int
+    out_bps: int
+
+
+class MonitoredTraffic(BaseModel):
+    ports: list[MonitoredPort]
+    totals: dict[str, GroupTotal]  # wired | wireless
 
 
 class TrafficPoint(BaseModel):
@@ -188,8 +199,6 @@ class AppItem(BaseModel):
 
 
 class AppTop(BaseModel):
-    connection_type: str
-    source_connection_type: str  # 'all' when the API could not split wired/wireless
     window: str
     items: list[AppItem]
     total_bytes: int
@@ -204,6 +213,28 @@ class AppTrend(BaseModel):
     app_name: str
     bucket: str
     series: list[AppPoint]
+
+
+class PortSeries(BaseModel):
+    label: str
+    group: Literal["wired", "wireless"]
+    points: list[TrafficPoint]
+
+
+class MonitoredTrend(BaseModel):
+    bucket: str
+    series: list[PortSeries]
+
+
+class DeviceDot(BaseModel):
+    """Compact per-device status for the dashboard LED matrix."""
+
+    serial: str
+    name: str
+    device_class: str
+    site_id: int | None
+    building: str | None
+    status: str
 
 
 # ---- alerts / system -----------------------------------------------------------

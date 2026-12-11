@@ -105,12 +105,12 @@ async def test_device_list_filters_and_detail(api, login) -> None:  # type: igno
     h = await login()
     r = await api.get(f"{V1}/devices?device_class=switch-core&page_size=100", headers=h)
     data = r.json()["data"]
-    assert r.json()["meta"]["total"] == 8 and all(d["name"].endswith(("-1", "-2")) for d in data)
+    assert r.json()["meta"]["total"] == 2 and {d["name"] for d in data} == {"DC1-CORE", "DC2-CORE"}
     r = await api.get(f"{V1}/devices?q=-AGG-&device_type=switch", headers=h)
     assert r.json()["meta"]["total"] == 22
     serial = data[0]["serial"]
     detail = (await api.get(f"{V1}/devices/{serial}", headers=h)).json()["data"]
-    assert detail["port_summary"]["total"] == 48
+    assert detail["port_summary"]["total"] == 96
     assert (await api.get(f"{V1}/devices/NOPE", headers=h)).status_code == 404
     assert (await api.get(f"{V1}/devices?device_class=bogus", headers=h)).status_code == 400
 
@@ -146,32 +146,44 @@ async def test_switch_ports_and_traffic(api, login) -> None:  # type: ignore[no-
     h = await login()
     r = await api.get(f"{V1}/switches/port-usage?switch_role=access", headers=h)
     usage = r.json()
-    assert usage["meta"]["total"] == 150
+    assert usage["meta"]["total"] == 156
     assert usage["data"][0]["utilization_pct"] >= usage["data"][-1]["utilization_pct"]
-    top = (await api.get(f"{V1}/switches/traffic/top?limit=5", headers=h)).json()["data"]
-    assert 0 < len(top) <= 5
-    assert top[0]["in_bps"] + top[0]["out_bps"] >= top[-1]["in_bps"] + top[-1]["out_bps"]
-    first = top[0]
+    mon = (await api.get(f"{V1}/traffic/monitored", headers=h)).json()["data"]
+    assert [p["label"] for p in mon["ports"]] == [
+        "유선트래픽-01",
+        "무선트래픽-01",
+        "유선트래픽-02",
+        "무선트래픽-02",
+    ]
+    assert all(p["in_bps"] and p["speed_mbps"] == 40000 for p in mon["ports"])
+    wired = [p for p in mon["ports"] if p["group"] == "wired"]
+    assert mon["totals"]["wired"]["in_bps"] == sum(p["in_bps"] for p in wired)
+    trend = (await api.get(f"{V1}/traffic/monitored/trend", headers=h)).json()["data"]
+    assert len(trend["series"]) == 4 and all(s["points"] for s in trend["series"])
+    first = mon["ports"][0]
     ports = (await api.get(f"{V1}/switches/{first['serial']}/ports", headers=h)).json()["data"]
-    assert any(p["is_uplink"] for p in ports)
+    assert any(p["port_name"] == "1/3/11" and p["is_uplink"] for p in ports)
     series = (
-        await api.get(
-            f"{V1}/switches/{first['serial']}/ports/{first['port_name']}/traffic", headers=h
-        )
+        await api.get(f"{V1}/switches/{first['serial']}/ports/1/3/11/traffic", headers=h)
     ).json()["data"]["series"]
     assert len(series) >= 1
 
 
+async def test_status_map(api, login) -> None:  # type: ignore[no-untyped-def]
+    r = await api.get(f"{V1}/devices/status-map", headers=await login())
+    data = r.json()["data"]
+    assert len(data) == 834 and r.json()["meta"]["total"] == 834
+    assert {d["status"] for d in data} <= {"up", "down", "unknown"}
+    assert any(d["device_class"] == "gateway-ubt" for d in data)
+
+
 async def test_applications_top(api, login) -> None:  # type: ignore[no-untyped-def]
     h = await login()
-    for conn in ("wired", "wireless"):
-        d = (
-            await api.get(f"{V1}/applications/top?connection_type={conn}&limit=5", headers=h)
-        ).json()["data"]
-        assert d["source_connection_type"] == conn
-        assert len(d["items"]) == 6 and d["items"][-1]["app_name"] == "Others"
-        assert abs(sum(i["share_pct"] for i in d["items"]) - 100) < 1
-        assert d["items"][0]["health"] in ("good", "fair", "poor")
+    d = (await api.get(f"{V1}/applications/top?limit=5", headers=h)).json()["data"]
+    assert len(d["items"]) == 6 and d["items"][-1]["app_name"] == "Others"
+    assert abs(sum(i["share_pct"] for i in d["items"]) - 100) < 1
+    assert d["items"][0]["health"] in ("good", "fair", "poor")
+    assert d["items"][0]["total_bytes"] >= d["items"][1]["total_bytes"]
     app = d["items"][0]["app_name"]
     trend = (await api.get(f"{V1}/applications/trend", params={"app_name": app}, headers=h)).json()[
         "data"

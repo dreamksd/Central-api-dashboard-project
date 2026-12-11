@@ -18,7 +18,7 @@ from app.collectors.metrics import (
     collect_all_ports,
     collect_apps,
     collect_clients,
-    collect_key_ports,
+    collect_traffic,
 )
 from app.collectors.retention import run_retention
 from app.models import PollRun
@@ -42,7 +42,7 @@ JOBS: dict[str, JobSpec] = {
         JobSpec("poll_devices", collect_devices),
         JobSpec("poll_alerts", collect_alerts),
         JobSpec("poll_clients", collect_clients),
-        JobSpec("poll_key_ports", collect_key_ports, low_priority=True),
+        JobSpec("poll_traffic", collect_traffic, low_priority=True),
         JobSpec("poll_all_ports", collect_all_ports, low_priority=True),
         JobSpec("poll_apps", collect_apps, low_priority=True),
         JobSpec("retention", run_retention),

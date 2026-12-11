@@ -157,13 +157,21 @@
 ```json
 {
   "data": [
-    { "serial": "MKSW000001", "name": "HQ-CORE-1", "device_type": "switch", "device_class": "switch-core",
+    { "serial": "MKSW000001", "name": "DC1-CORE", "device_type": "switch", "device_class": "switch-core",
       "model": "CX 8360-48Y8C", "ip_address": "10.0.0.1", "site": { "id": 1, "name": "Headquarters" },
       "building": "HQ", "floor": null, "status": "up", "status_changed_at": "...", "last_seen_at": "...",
       "uptime_s": 8640000, "client_count": null, "firmware": "10.14.1000", "role_source": "auto" }
   ],
   "meta": { "total": 834, "page": 1, "page_size": 50 }
 }
+```
+
+### `GET /devices/status-map` 👤 — 전체 장비 상태 맵(LED 매트릭스용)
+- 존재하는 모든 장비를 가벼운 형태로 준다(약 850행, 사이트 → 건물 → 이름 순).
+```json
+{ "data": [ { "serial": "...", "name": "HQA-3F-AP-07", "device_class": "ap", "site_id": 1,
+              "building": "HQA", "status": "down" } ],
+  "meta": { "total": 834, "data_as_of": "..." } }
 ```
 
 ### `GET /devices/down` 👤 — 장애 장비 하이라이트
@@ -209,14 +217,6 @@
   "meta": { "total": 180, "summary": { "total_ports": 8640, "active_ports": 5122, "utilization_pct": 59.3 } } }
 ```
 
-### `GET /switches/traffic/top?metric=total&limit=10&window=15m` 👤 — 트래픽 상위 포트
-- `metric`: `in` | `out` | `total`. 기본 대상은 업링크 포트이며 `uplink_only=false`로 바꿀 수 있다.
-```json
-{ "data": [ { "serial": "...", "switch_name": "HQ-CORE-1", "switch_role": "core", "port_name": "1/1/47",
-              "description": "UPLINK-TO-FW", "in_bps": 42100000000, "out_bps": 38200000000,
-              "speed_mbps": 100000, "utilization_pct": 42.1, "updated_at": "..." } ] }
-```
-
 ### `GET /switches/{serial}/ports` 👤 — 포트 목록(현재 상태)
 ### `GET /switches/{serial}/ports/{port_name}/traffic?from=&to=&bucket=` 👤
 - `port_name`에는 `/`가 들어가므로 URL 인코딩한다(`1%2F1%2F49`).
@@ -224,22 +224,45 @@
 { "data": { "series": [ { "ts": "...", "in_bps": 4100000000, "out_bps": 3700000000 } ] } }
 ```
 
+## 7-1. 모니터링 포트 트래픽 `/traffic`
+
+트래픽은 `TRAFFIC_PORTS` 환경 변수에 지정한 포트만 수집한다(기본: DC1-CORE/DC2-CORE `1/3/11` 유선, `1/4/11` 무선).
+
+### `GET /traffic/monitored` 👤 — 포트별 최신값과 그룹 합계
+- 순서는 `TRAFFIC_PORTS`에 적은 순서다. 장비가 아직 수집되지 않았으면 `serial`과 값이 `null`이다.
+- `utilization_pct` = max(in, out) / 포트 속도
+```json
+{ "data": {
+    "ports": [ { "label": "유선트래픽-01", "group": "wired", "device_name": "DC1-CORE", "serial": "...",
+                 "port_name": "1/3/11", "status": "Up", "speed_mbps": 40000,
+                 "in_bps": 14000000000, "out_bps": 11500000000, "utilization_pct": 35.0, "updated_at": "..." } ],
+    "totals": { "wired": { "in_bps": 22800000000, "out_bps": 17500000000 },
+                "wireless": { "in_bps": 16600000000, "out_bps": 12100000000 } } },
+  "meta": { "data_as_of": "..." } }
+```
+
+### `GET /traffic/monitored/trend?from=&to=&bucket=` 👤 — 포트별 추이
+```json
+{ "data": { "bucket": "15m",
+            "series": [ { "label": "유선트래픽-01", "group": "wired",
+                          "points": [ { "ts": "...", "in_bps": 4100000000, "out_bps": 3700000000 } ] } ] } }
+```
+
 ## 8. 애플리케이션 `/applications`
 
-### `GET /applications/top?connection_type=wireless&site_id=&window=1h&limit=10` 👤
-- `connection_type`: `wired` | `wireless` | `all`, `window`: `15m` | `1h` | `24h` | `7d`
+### `GET /applications/top?site_id=&window=1h&limit=10` 👤
+- 유선/무선을 구분하지 않은 앱별 사용량이다. `window`: `15m` | `1h` | `24h` | `7d`
 - 상위 `limit`개를 제외한 나머지는 `"Others"` 1개 항목으로 합산한다(도넛 차트용).
 - `health`: Central이 주는 애플리케이션 체감 품질(`good` | `fair` | `poor`)이다. 최신 샘플 기준이다.
-- `source_connection_type`: 실제 데이터 출처다. Central이 유선/무선 구분 필터를 거부한 경우 `all`(사이트 합계)이 되며, 프론트는 "유선/무선 구분 불가" 안내를 띄운다.
 ```json
-{ "data": { "connection_type": "wireless", "source_connection_type": "wireless", "window": "1h",
+{ "data": { "window": "1h",
             "items": [ { "app_name": "Microsoft Teams", "category": "Collaboration", "health": "good",
                          "tx_bytes": 1.2e10, "rx_bytes": 3.4e10, "total_bytes": 4.6e10, "share_pct": 21.3 } ],
             "total_bytes": 2.16e11 } }
 ```
 
-### `GET /applications/trend?app_name=&connection_type=&from=&to=` 👤
-- 특정 앱의 시간대별 사용량 추이
+### `GET /applications/trend?app_name=&from=&to=&bucket=` 👤
+- 특정 앱의 시간대별 사용량 추이: `{ "app_name", "bucket", "series": [ { "ts", "total_bytes" } ] }`
 
 ## 9. 알람 `/alerts`
 
@@ -297,12 +320,12 @@
 | 대시보드 위젯 | API |
 |---|---|
 | 상단 KPI 카드 | `GET /dashboard/summary` |
-| ① 사이트별 Up/Down 매트릭스 | `GET /devices/status-summary` |
+| ① 장비 상태 LED 매트릭스 | `GET /devices/status-map` (사이트 이름은 `GET /sites`) |
 | ① 장애 장비 하이라이트 | `GET /devices/down` |
 | ② 유선/무선 클라이언트 현재값 + 추이 | `GET /clients/current`, `GET /clients/trend` |
 | ③ 포트 사용률 | `GET /switches/port-usage` |
-| ③ 업링크 트래픽 Top | `GET /switches/traffic/top`, `.../ports/{port}/traffic` |
-| ④ 유선/무선 앱 Top N | `GET /applications/top?connection_type=wired|wireless` |
+| ③ 코어 트래픽(모니터링 포트 4개) | `GET /traffic/monitored`, `GET /traffic/monitored/trend` |
+| ④ 앱별 사용량 Top N | `GET /applications/top` |
 | ⑤ 실시간 알람 피드 | `GET /alerts?since=...`, `GET /alerts/summary` |
 | 상태 바(데이터 신선도) | `GET /system/poller-status` |
 

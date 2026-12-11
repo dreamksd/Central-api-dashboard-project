@@ -72,6 +72,7 @@ erDiagram
         bigint id PK
         bigint device_id FK
         text port_name
+        text central_interface_id
         int port_index
         text admin_status "up|down"
         text oper_status "up|down"
@@ -122,7 +123,6 @@ erDiagram
     app_usage_samples {
         timestamptz ts PK
         bigint site_id PK
-        text connection_type PK "wired|wireless|all"
         text app_name PK
         text category
         text health "good|fair|poor"
@@ -206,7 +206,8 @@ erDiagram
 
 ### 2.4 `switch_ports` — 포트 현재 상태
 - **물리 포트(`1/1/1` 형식)만** 저장한다. LAG, VLAN, loopback 인터페이스는 제외한다.
-- `in_bps`/`out_bps`/`traffic_updated_at`은 `poll_key_ports`가 업링크 최신 트래픽으로 갱신한다("Top 트래픽" 위젯용).
+- `in_bps`/`out_bps`/`traffic_updated_at`은 `poll_traffic`이 **모니터링 포트(`TRAFFIC_PORTS`)**의 최신 트래픽으로 갱신한다.
+- `central_interface_id`는 Central interfaces 응답의 `id`다. interface-trends의 `interface-id` 파라미터로 쓴다.
 - UNIQUE `(device_id, port_name)`이고 upsert 키다.
 - `is_uplink`: Central 메타데이터(업링크 플래그)를 우선 쓰고, 없으면 포트 description 정규식(`UPLINK_PORT_DESC_REGEX`)이나 고속 포트(≥10G)로 추정한다.
 - 인덱스: `(device_id)`, `(device_id) WHERE is_uplink`
@@ -217,13 +218,12 @@ erDiagram
 |---|---|---|---|
 | `device_status_samples` | (site_id, device_class, ts) | 2분 | 4×7×720 ≈ 20k |
 | `client_count_samples` | (site_id, connection_type, ts) | 5분 | 4×2×288 ≈ 2.3k |
-| `port_traffic_samples` | (device_id, port_name, ts) | 5분 (Core/AGG 업링크, Central 샘플 시각 그대로) | 30대×2~4포트×288 ≈ 17~35k |
+| `port_traffic_samples` | (device_id, port_name, ts) | 5분 (모니터링 포트, Central 샘플 시각 그대로) | 4포트×288 ≈ 1.2k |
 | `port_usage_samples` | (device_id, ts) | 60분 | 180×24 ≈ 4.3k |
-| `app_usage_samples` | (site_id, connection_type, app_name, ts) | 15분 | 4×2×Top50×96 ≈ 38k (`health`는 Central `experience` 중 비중이 가장 큰 등급) |
+| `app_usage_samples` | (site_id, app_name, ts) | 15분 | 4×Top50×96 ≈ 19k (`health`는 Central `experience` 중 비중이 가장 큰 등급, 유선/무선 구분 없음) |
 
 - **PK 컬럼 순서는 "필터 → ts" 순서**다. `WHERE site_id=? AND connection_type=? AND ts BETWEEN ...` 조회가 PK 인덱스만으로 처리된다.
 - 모든 샘플 테이블에 **`BRIN (ts)` 인덱스**를 둔다. 기간 전체 집계와 보존기간 삭제(`DELETE WHERE ts < now() - interval`)가 빨라진다. append-only라 BRIN 효율이 높다.
-- `app_usage_samples`에는 Top N 조회를 위해 `(connection_type, ts)` 인덱스를 추가한다.
 - `ts`는 수집 주기 경계로 **정렬**(truncate)해 저장한다. 예: 5분 잡은 `date_bin('5 min', now())`. 재시도로 같은 주기가 다시 수집되면 `ON CONFLICT DO UPDATE`로 덮어쓴다(멱등).
 - 30일 보존 기준 총 행 수는 수백만 수준이다. 일반 테이블로 충분하며, PK에 `ts`가 있어 나중에 월 파티셔닝으로 옮길 수 있다.
 

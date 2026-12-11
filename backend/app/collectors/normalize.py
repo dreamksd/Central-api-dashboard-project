@@ -134,6 +134,7 @@ def device(item: JSON, device_type: str) -> NormDevice | None:
 @dataclass
 class NormPort:
     port_name: str
+    central_interface_id: str | None
     port_index: int | None
     admin_status: str | None
     oper_status: str | None
@@ -160,8 +161,10 @@ def port(item: JSON, uplink_desc_re: re.Pattern[str]) -> NormPort | None:
     index = first(item, "index")
     oper = first(item, "operStatus", "status")
     admin = first(item, "adminStatus")
+    iface_id = item.get("id")
     return NormPort(
         port_name=name,
+        central_interface_id=str(iface_id) if iface_id not in (None, "") else None,
         port_index=int(index) if isinstance(index, int | float) else None,
         admin_status=norm_status(admin) if admin else None,
         oper_status=norm_status(oper) if oper else None,

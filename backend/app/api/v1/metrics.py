@@ -7,16 +7,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, SessionDep, SettingsDep
 from app.schemas.common import Envelope, Meta
 from app.schemas.dashboard import (
     AppTop,
     AppTrend,
     ClientsCurrent,
     ClientsTrend,
+    MonitoredTraffic,
+    MonitoredTrend,
     PortOut,
     SwitchPortUsage,
-    TopTrafficPort,
     TrafficSeries,
 )
 from app.services import metrics as svc
@@ -77,22 +78,28 @@ async def port_usage(
     )
 
 
-@router.get(
-    "/switches/traffic/top", response_model=Envelope[list[TopTrafficPort]], tags=["switches"]
-)
-async def traffic_top(
+@router.get("/traffic/monitored", response_model=Envelope[MonitoredTraffic], tags=["traffic"])
+async def monitored_traffic(
+    _: CurrentUser, session: SessionDep, settings: SettingsDep
+) -> Envelope[MonitoredTraffic]:
+    """Latest in/out of the configured monitored ports (TRAFFIC_PORTS)."""
+    data = await svc.monitored_traffic(session, settings.traffic_port_list)
+    return Envelope(data=data, meta=Meta(data_as_of=await last_success(session, "poll_traffic")))
+
+
+@router.get("/traffic/monitored/trend", response_model=Envelope[MonitoredTrend], tags=["traffic"])
+async def monitored_trend(
     _: CurrentUser,
     session: SessionDep,
-    site_id: SiteId = None,
-    metric: Annotated[str, Query(pattern="^(in|out|total)$")] = "total",
-    limit: Annotated[int, Query(ge=1, le=100)] = 10,
-    window: str = "1h",
-    uplink_only: bool = True,
-) -> Envelope[list[TopTrafficPort]]:
-    data = await svc.traffic_top(
-        session, metric, limit, resolve_window(window), uplink_only, site_id
-    )
-    return Envelope(data=data, meta=Meta(data_as_of=await last_success(session, "poll_key_ports")))
+    settings: SettingsDep,
+    frm: From = None,
+    to: To = None,
+    bucket: Bucket = None,
+) -> Envelope[MonitoredTrend]:
+    f, t = resolve_range(frm, to)
+    name, seconds = resolve_bucket(bucket, f, t)
+    data = await svc.monitored_trend(session, settings.traffic_port_list, f, t, name, seconds)
+    return Envelope(data=data)
 
 
 @router.get("/switches/{serial}/ports", response_model=Envelope[list[PortOut]], tags=["switches"])
@@ -127,13 +134,10 @@ async def apps_top(
     _: CurrentUser,
     session: SessionDep,
     site_id: SiteId = None,
-    connection_type: Annotated[str, Query(pattern="^(wired|wireless|all)$")] = "wireless",
     window: str = "1h",
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
 ) -> Envelope[AppTop]:
-    data = await svc.apps_top(
-        session, connection_type, window, resolve_window(window), limit, site_id
-    )
+    data = await svc.apps_top(session, window, resolve_window(window), limit, site_id)
     return Envelope(data=data, meta=Meta(data_as_of=await last_success(session, "poll_apps")))
 
 
@@ -142,13 +146,10 @@ async def apps_trend(
     _: CurrentUser,
     session: SessionDep,
     app_name: Annotated[str, Query(min_length=1, max_length=128)],
-    connection_type: Annotated[str, Query(pattern="^(wired|wireless|all)$")] = "wireless",
     frm: From = None,
     to: To = None,
     bucket: Bucket = None,
 ) -> Envelope[AppTrend]:
     f, t = resolve_range(frm, to)
     name, seconds = resolve_bucket(bucket, f, t)
-    return Envelope(
-        data=await svc.app_trend(session, app_name, connection_type, f, t, name, seconds)
-    )
+    return Envelope(data=await svc.app_trend(session, app_name, f, t, name, seconds))
